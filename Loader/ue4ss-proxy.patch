@@ -1,0 +1,43 @@
+diff --git a/UE4SS/proxy_generator/main.cpp b/UE4SS/proxy_generator/main.cpp
+index 1f0f554..3f7a7d6 100644
+--- a/UE4SS/proxy_generator/main.cpp
++++ b/UE4SS/proxy_generator/main.cpp
+@@ -220,6 +220,7 @@ int _tmain(int argc, TCHAR* argv[])
+     cpp_file << "namespace fs = std::filesystem;" << endl;
+     cpp_file << endl;
+ 
++    cpp_file << "extern \"C\" void dlt_sync_mods(const wchar_t* win64Path);" << endl;
+     cpp_file << "HMODULE SOriginalDll = nullptr;" << endl;
+     cpp_file << std::format("extern \"C\" uintptr_t mProcs[{}] = {{0}};", exports.size()) << endl;
+     cpp_file << endl;
+@@ -318,6 +319,8 @@ int _tmain(int argc, TCHAR* argv[])
+     cpp_file << "    const fs::path ue4ssPath = currentPath / \"ue4ss\" / \"UE4SS.dll\";" << endl;
+     cpp_file << endl;
+ 
++    cpp_file << "    dlt_sync_mods(currentPath.c_str()); // DLT Loader: install/update/remove mods from <game>\\\\Mods first" << endl;
++    cpp_file << endl;
+     cpp_file << "    // Check for --ue4ss-path command line argument" << endl;
+     cpp_file << "    std::wstring cmdLineUe4ssPath = get_ue4ss_path_from_args();" << endl;
+     cpp_file << "    if (!cmdLineUe4ssPath.empty())" << endl;
+diff --git a/UE4SS/proxy_generator/proxy/CMakeLists.txt b/UE4SS/proxy_generator/proxy/CMakeLists.txt
+index 4046aac..f325264 100644
+--- a/UE4SS/proxy_generator/proxy/CMakeLists.txt
++++ b/UE4SS/proxy_generator/proxy/CMakeLists.txt
+@@ -44,6 +44,7 @@ else()
+ endif()
+ add_library(${TARGET} SHARED
+         "proxy.rc"
++        "${CMAKE_CURRENT_SOURCE_DIR}/dlt_loader.cpp"
+         "${CMAKE_CURRENT_BINARY_DIR}/dllmain.cpp"
+         "${CMAKE_CURRENT_BINARY_DIR}/${PROXY_NAME}.asm"
+         "${CMAKE_CURRENT_BINARY_DIR}/${PROXY_NAME}.def")
+@@ -115,4 +116,7 @@ add_dependencies(${TARGET} proxy_files)
+ 
+ # Directly set folders for proxy and proxy_files in Programs/proxy
+ set_target_properties(${TARGET} PROPERTIES FOLDER "Programs/proxy")
+-set_target_properties(proxy_files PROPERTIES FOLDER "Programs/proxy")
+\ No newline at end of file
++set_target_properties(proxy_files PROPERTIES FOLDER "Programs/proxy")
++# DLT mod package base (resource-only, no entry point)
++add_library(dltmod_stub SHARED "${CMAKE_CURRENT_SOURCE_DIR}/dltmod_stub.c")
++set_target_properties(dltmod_stub PROPERTIES LINK_FLAGS "/NOENTRY" FOLDER "Programs/proxy")

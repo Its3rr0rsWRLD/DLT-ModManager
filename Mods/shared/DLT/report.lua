@@ -46,7 +46,7 @@ end
 R.pending = false
 -- Starts sending. Returns true, or false and a reason to show the player.
 function R.send(text, contact)
-    if not R.available() then return false, "Bug reports need the DLTHelper mod (it comes with DLT Multiplayer and the Mod Menu)." end
+    if not R.available() then return false, "Bug reports need the DLTHelper mod (it comes with DLT Multiplayer and the Mod Manager)." end
     text = tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", "")
     if #text < 5 then return false, "Write a few words about what happened first." end
     contact = tostring(contact or ""):gsub("^%s+", ""):gsub("%s+$", ""):sub(1, 64)

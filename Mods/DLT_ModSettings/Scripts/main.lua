@@ -1,4 +1,4 @@
--- DLT_ModSettings (Mod Menu) — adds a "Mods" button to the main menu and pause menu,
+-- DLT_ModSettings (Mod Manager) — adds a "Mods" button to the main menu and pause menu,
 -- opening a screen where every DLT mod's registered options can be changed.
 -- Styled after the game's own Settings screen (blurred scene, white labels, dark dropdowns,
 -- game sliders, green primary button).
@@ -8,7 +8,7 @@ local Settings = require("DLT.settings")
 local Report = require("DLT.report")
 local log = Core.logger("DLT_ModSettings")
 local MOD_VERSION = "1.0.0"
-pcall(Report.setVersion, "ModMenu", MOD_VERSION)
+pcall(Report.setVersion, "ModManager", MOD_VERSION)
 
 local MENUS = {
     { class = "/Game/UI/MainMenu/UI_MainMenu.UI_MainMenu_C", anchor = "Button_Settings" },
@@ -17,6 +17,17 @@ local MENUS = {
 local KEYS = { "F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","F11","F12" }
 local ON, OFF = "Enabled", "Disabled"
 
+-- repeats fn every ms on the game thread until it returns true (UE4SS loops don't stop on a return value)
+local function poll(ms, fn)
+    local function step() ExecuteInGameThread(function()
+        local ok, done = pcall(fn)
+        if not (ok and done) then
+            if not ok then log("poll error: %s", tostring(done)); return end
+            ExecuteWithDelay(ms, step)
+        end
+    end) end
+    ExecuteWithDelay(ms, step)
+end
 local injected = {}
 local window = nil
 
@@ -149,7 +160,7 @@ local function showReport()
         if watching then return end
         watching = true
         local gen = window
-        LoopInGameThreadWithDelay(500, function()
+        poll(500, function()
             local r = Report.status()
             if r == nil and Report.pending then return false end
             watching = false
@@ -262,9 +273,48 @@ local function injectInto(menu, anchorName)
     log("Mods button added to %s", menu:GetClass():GetFName():ToString())
 end
 
+----------------------------------------------------------------- loader update notice
+-- The DLT Loader (dwmapi.dll) updates itself from DLT-ModManager.dll; the new loader only runs after a restart.
+local UPDATE_FLAG = Core.DATA .. "loader_update.txt"
+local noticeShown = false
+local function showUpdateNotice()
+    if noticeShown or (Core.readFile(UPDATE_FLAG) or "") ~= "restart" then return end
+    noticeShown = true
+    local root = UI.createRoot()
+    if not root then return end
+    local tree = root.tree
+    UI.theme()
+    local restore = UI.hideGameMenus()
+    UI.blurBackdrop(root.root, tree, 6, 0.45)
+    local v = UI.new(UI.C.VBox, tree)
+    UI.place(root.root, sizeBox(tree, v, 820, nil), 0.5, 0.5, 0, 0, nil, nil, 0.5, 0.5)
+    local function line(text, size, color)
+        local t = UI.text(tree, text, size, color)
+        pcall(function() t:SetJustification(1); t:SetAutoWrapText(true) end)
+        return UI.add(v, t)
+    end
+    line("Mod loader updated", 52, COL.white)
+    UI.pad(line("The DLT mod loader was updated. Restart the game to finish the update.", 26, COL.white), 0, 14, 0, 28)
+    local ok = UI.gameButton(tree, "OK", "primary", 34, 26, 6)
+    local s = UI.add(v, ok)
+    pcall(function() s:SetHorizontalAlignment(2) end)
+    local p = UI.poller()
+    p:onClick(ok, function()
+        p:clear()
+        pcall(function() root.widget:RemoveFromParent() end)
+        if restore then restore() end
+    end)
+    root.widget:AddToViewport(210)
+    p:start()
+    log("showed the loader update notice")
+end
+
 -- inject as the menu is constructed, so the button is there on the first frame
 for _, m in ipairs(MENUS) do
-    UI.onMenuReady(m.class, m.anchor, function(menu) injectInto(menu, m.anchor) end)
+    UI.onMenuReady(m.class, m.anchor, function(menu)
+        injectInto(menu, m.anchor)
+        if m.anchor == "Button_Settings" then ExecuteInGameThread(function() pcall(showUpdateNotice) end) end
+    end)
 end
 
 -- Menu buttons and the window die with their world. After a map load their handles point at
