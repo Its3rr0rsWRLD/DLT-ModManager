@@ -1,9 +1,12 @@
 // DLT Loader: runs inside the dwmapi.dll proxy, before UE4SS.dll is loaded.
 //
-// Players install mods as single .dll files in "<game folder>\Mods". Two kinds:
-//   - DLT mod package: a tiny resource-only DLL with an archive appended (trailer "DLTMOD01"). The archive's files
-//     are paths relative to ue4ss\Mods (e.g. "DLT_Multiplayer/Scripts/main.lua"). The DLL is only READ as data,
-//     never loaded or run.
+// Players install mods as single files in "<game folder>\Mods". Two kinds:
+//   - DLT mod package (.dltmod): a plain data file, an archive with trailer "DLTMOD01". The archive's files are paths
+//     relative to ue4ss\Mods (e.g. "DLT_Multiplayer/Scripts/main.lua"). Only READ as data, never loaded or run.
+//     1.0.0 shipped packages as .dll files (a resource-only stub DLL with the archive appended); those still work, but
+//     antivirus machine learning flags "a DLL carrying other DLLs in an overlay" as a dropper (VirusTotal 2/69 on
+//     DLT-ModManager.dll, 2026-12-19), so packages are .dltmod from 1.1.0 on. An old .dll package next to a .dltmod
+//     of the same name is deleted (only after it parsed as one of our packages).
 //   - any other DLL is treated as a UE4SS C++ mod: copied to ue4ss\Mods\<name>\dlls\main.dll.
 // Each folder the loader writes gets ".dltloader" (which DLL it came from + its size/time) and "enabled.txt".
 // Changed DLL -> its folders are rewritten. DLL removed -> its folders are deleted. Folders without .dltloader
@@ -194,7 +197,7 @@ namespace
         if (parse_package(b, entries))
         {
             const fs::path win64 = ueMods.parent_path().parent_path();
-            if (iequals(u8(dll.filename()), "DLT-ModManager.dll")) apply_base_update(b, entries, win64, stamp);
+            if (iequals(u8(dll.stem()), "DLT-ModManager")) apply_base_update(b, entries, win64, stamp);
             std::set<std::string> folders;
             for (const auto& e : entries)
             {
@@ -221,7 +224,10 @@ namespace
             }
             return;
         }
-        // not a package: a UE4SS C++ mod
+        // not a package: a UE4SS C++ mod (only a real .dll can be one)
+        std::wstring ext = dll.extension().wstring();
+        for (auto& c : ext) c = static_cast<wchar_t>(towlower(c));
+        if (ext != L".dll") { logf("  %s: not a DLT mod package, skipped", u8(dll.filename()).c_str()); return; }
         std::string name = u8(dll.stem());
         for (auto& c : name) if (!(isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-')) c = '_';
         if (!valid_folder_name(name)) return;
@@ -247,7 +253,7 @@ extern "C" void dlt_sync_mods(const wchar_t* win64Path)
         const fs::path mods = game / "Mods";
         std::error_code ec;
         g_log.open(ue / "DLTLoader.log", std::ios::trunc);
-        logf("DLT Loader 1.0: mods folder %s", u8(mods).c_str());
+        logf("DLT Loader 1.1: mods folder %s", u8(mods).c_str());
 
         fs::create_directories(mods, ec); // ships in the zip; made again if someone deleted it
         fs::remove(win64 / "dwmapi.dll.old", ec); // left by a loader update on the previous start
@@ -257,13 +263,42 @@ extern "C" void dlt_sync_mods(const wchar_t* win64Path)
         std::set<std::string> owned;
         if (fs::is_directory(mods, ec))
         {
+            std::vector<fs::path> files;
+            std::set<std::wstring> packageStems; // lower-case stems of .dltmod files
             for (const auto& it : fs::directory_iterator(mods, ec))
             {
                 if (!it.is_regular_file()) continue;
                 std::wstring ext = it.path().extension().wstring();
                 for (auto& c : ext) c = static_cast<wchar_t>(towlower(c));
-                if (ext != L".dll") continue;
-                install_dll(it.path(), ueMods, owned);
+                if (ext != L".dll" && ext != L".dltmod") continue;
+                if (ext == L".dltmod")
+                {
+                    std::wstring stem = it.path().stem().wstring();
+                    for (auto& c : stem) c = static_cast<wchar_t>(towlower(c));
+                    packageStems.insert(stem);
+                }
+                files.push_back(it.path());
+            }
+            for (const auto& p : files)
+            {
+                std::wstring ext = p.extension().wstring(), stem = p.stem().wstring();
+                for (auto& c : ext) c = static_cast<wchar_t>(towlower(c));
+                for (auto& c : stem) c = static_cast<wchar_t>(towlower(c));
+                if (ext == L".dll" && packageStems.count(stem))
+                {
+                    // the 1.0.0 .dll copy of a package that is now a .dltmod: remove it, but only if it IS our package
+                    std::vector<char> b;
+                    std::vector<Entry> entries;
+                    if (read_all(p, b) && parse_package(b, entries))
+                    {
+                        std::error_code rec;
+                        fs::remove(p, rec);
+                        logf("  removed old %s (replaced by its .dltmod)", u8(p.filename()).c_str());
+                    }
+                    else logf("  %s skipped: a .dltmod with the same name is installed", u8(p.filename()).c_str());
+                    continue;
+                }
+                install_dll(p, ueMods, owned);
             }
         }
         // remove what the loader installed from DLLs that are gone
