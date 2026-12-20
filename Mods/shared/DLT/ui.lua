@@ -478,7 +478,8 @@ function UI.gameCombo(tree, options, selected)
 end
 
 -- Text box in the dropdown's dark look.
-function UI.gameTextBox(tree, text, hint)
+-- fontSize (optional): the game font at that size (the combo font alone is large: the chat box hint was cut off)
+function UI.gameTextBox(tree, text, hint, fontSize)
     local t = UI.new(UI.C.EditText, tree)
     pcall(function()
         local st = t.WidgetStyle
@@ -489,8 +490,13 @@ function UI.gameTextBox(tree, text, hint)
         st.ForegroundColor = { SpecifiedColor = UI.COLOR.white, ColorUseRule = 0 }
         local th = UI.theme()
         if th.combo and th.combo:IsValid() then st.TextStyle.Font = th.combo.Font end
+        if fontSize then pcall(function() st.TextStyle.Font.Size = fontSize end) end
         t.WidgetStyle = st
     end)
+    if fontSize then
+        -- also straight on the widget's style (a struct read can be a copy on some UE4SS builds)
+        pcall(function() t.WidgetStyle.TextStyle.Font.Size = fontSize end)
+    end
     pcall(function() t:SetForegroundColor(UI.COLOR.white) end)
     t:SetText(FText(text or ""))
     if hint then pcall(function() t:SetHintText(FText(hint)) end) end
@@ -637,6 +643,7 @@ local function roundBrush(border, radius)
         end
     end)
 end
+UI.roundBrush = roundBrush
 function UI.toast(icon, text, seconds)
     local root = UI.createRoot()
     if not root then return nil end

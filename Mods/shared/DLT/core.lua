@@ -99,10 +99,13 @@ if type(LoopInGameThreadWithDelay) == "function" and not Core.sched then
         end
     end
     Core.sched = { count = function() return #tasks end }
-    Core.schedHandle = realLoop(1, function()
-        local ok, err = pcall(tick)
-        if not ok then log("scheduler error: %s", tostring(err)) end
-    end)
+    -- The real loop is only registered by Core.start(), the LAST line of every DLT main.lua: see Core.start below.
+    Core.startLoop = function()
+        Core.schedHandle = realLoop(1, function()
+            local ok, err = pcall(tick)
+            if not ok then log("scheduler error: %s", tostring(err)) end
+        end)
+    end
     ExecuteInGameThread = function(fn) add(0, nil, fn) end
     ExecuteWithDelay = function(ms, fn) return add(ms, nil, fn) end
     ExecuteInGameThreadWithDelay = function(ms, fn) return add(ms, nil, fn) end
@@ -129,10 +132,14 @@ if type(RegisterLoadMapPreHook) == "function" and not rawget(_G, "__DLT_rawLoadM
             if not ok then log("LoadMap %s callback error: %s", what, tostring(err)) end
         end
     end
-    local okPre, errPre = pcall(rawPre, function() dispatch(pres, "pre") end)
-    if not okPre then log("RegisterLoadMapPreHook unavailable: %s", tostring(errPre)) end
-    local okPost = false
-    if type(rawPost) == "function" then okPost = pcall(rawPost, function() dispatch(posts, "post") end) end
+    -- availability is known now; the real hooks are registered by Core.start (they would fire during the menu's map
+    -- load, which can happen while main.lua is still running on UE4SS's startup thread)
+    local okPre, okPost = true, type(rawPost) == "function"
+    Core.startLoadMapHooks = function()
+        local ok1, err1 = pcall(rawPre, function() dispatch(pres, "pre") end)
+        if not ok1 then okPre = false; log("RegisterLoadMapPreHook unavailable: %s", tostring(err1)) end
+        if okPost then okPost = pcall(rawPost, function() dispatch(posts, "post") end) end
+    end
     RegisterLoadMapPreHook = function(fn)
         if not okPre then error("RegisterLoadMapPreHook unavailable") end
         if type(fn) == "function" then pres[#pres + 1] = fn end
@@ -237,6 +244,12 @@ Core.valid = valid
 -- Core.pollNew), diffed by address against the previous list; only addresses that were not there before are new.
 -- Objects that already exist when a class is first watched are not new. fn returning true unregisters it.
 local POLL_MS = 250
+-- dev stress test only (DLT_Data/stresspoll.txt = interval in ms): poll far more often to make crash hunting fast
+do
+    local okS, t = pcall(function() return Core.readFile(Core.DATA .. "stresspoll.txt") end)
+    local ms = okS and tonumber(t and t:match("%d+"))
+    if ms and ms > 0 then POLL_MS = ms end
+end
 local watches, watchOrder = {}, {}
 local function shortClass(path) return path:match("%.([%w_]+)$") or path:match("([%w_]+)$") or path end
 local function addrOf(o) return o:GetAddress() end
@@ -520,28 +533,71 @@ end
 
 ----------------------------------------------------------------- cross-mod notify
 -- Core.notify("settings", "DLT_Multiplayer") runs every handler registered with Core.on("settings", fn)
+-- Every mod registers its OWN command, dlt_notify_<ModFolder>, and lists itself in DLT_Data/notify_mods.txt;
+-- Core.notify runs the command of every listed mod. Never one command name in two mods: UE4SS 4.0 keeps console
+-- commands in ONE table for all mods, and a second RegisterConsoleCommandGlobalHandler with the same name
+-- lua_xmove's that mod's function into the FIRST mod's Lua state (LuaMod.cpp, RegisterConsoleCommandGlobalHandler).
+-- A value living in another Lua state's heap corrupts both (the "random" luaH_getint / luaH_getshortstr / nil
+-- upvalue crashes, ~1 launch in 12; caught 2026-12-19 by a UE4SS build with Lua API checks on: "moving among
+-- independent states" at this very line when it used the shared name "dlt_notify").
 local handlers = {}
 local registered = false
+local MODNAME = (((debug and debug.getinfo and debug.getinfo(1, "S").source) or ""):match("Mods[/\\]([%w_]+)[/\\]"))
+    or ("mod" .. tostring(math.random(100000, 999999)))
+local NOTIFY_LIST = DATA .. "notify_mods.txt"
+local function notifyMods()
+    local out, seen = {}, {}
+    for n in (Core.readFile(NOTIFY_LIST) or ""):gmatch("[%w_]+") do
+        if not seen[n] then seen[n] = true; out[#out + 1] = n end
+    end
+    return out
+end
 function Core.on(topic, fn)
     handlers[topic] = handlers[topic] or {}
     table.insert(handlers[topic], fn)
     if registered then return end
     registered = true
-    RegisterConsoleCommandGlobalHandler("dlt_notify", function(_, params)
+    RegisterConsoleCommandGlobalHandler("dlt_notify_" .. MODNAME, function(_, params)
         local t = params[1]
         for _, h in ipairs(handlers[t] or {}) do
             local ok, err = pcall(h, params[2], params[3])
             if not ok then log("notify handler error (%s): %s", tostring(t), tostring(err)) end
         end
-        return false -- let other mods' Lua states handle it too
+        return true
     end)
+    local list = notifyMods()
+    local listed = false
+    for _, n in ipairs(list) do if n == MODNAME then listed = true end end
+    if not listed then
+        list[#list + 1] = MODNAME
+        Core.writeFile(NOTIFY_LIST, table.concat(list, "\n"))
+    end
 end
 
 function Core.notify(topic, a, b)
-    local cmd = "dlt_notify " .. topic
-    if a then cmd = cmd .. " " .. a end
-    if b then cmd = cmd .. " " .. b end
-    return Core.exec(cmd)
+    local args = " " .. topic
+    if a then args = args .. " " .. a end
+    if b then args = args .. " " .. b end
+    local any = false
+    for _, n in ipairs(notifyMods()) do
+        if Core.exec("dlt_notify_" .. n .. args) then any = true end
+    end
+    return any
+end
+
+-- Core.start(): call it as the LAST statement of a mod's main.lua. Until then nothing of the mod runs on the game
+-- thread. Why (2026-12-19, full dumps of the "random" startup crashes, ~1 launch in 12): UE4SS 4.0 runs main.lua on
+-- its own startup thread, and game-thread callbacks (loops, ExecuteInGameThread, LoadMap hooks) on the game thread,
+-- with NO lock between the two (process_delayed_actions calls Lua outside m_thread_actions_mutex). The scheduler loop
+-- used to be registered as soon as main.lua required this file, so for the rest of main.lua (a dozen modules) every
+-- game tick ran Lua in the same Lua state at the same time: luaH_getint / luaH_getshortstr crashes 5-30 s after launch.
+-- Now tasks only queue in a Lua table while main.lua runs; Core.start registers the real hooks, and the scheduler
+-- loop last, so main.lua has nothing left to run (just its return) once the game thread can enter.
+function Core.start()
+    if Core.started then return end
+    Core.started = true
+    if Core.startLoadMapHooks then Core.startLoadMapHooks() end
+    if Core.startLoop then Core.startLoop() end
 end
 
 return Core

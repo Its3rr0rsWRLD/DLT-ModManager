@@ -1,21 +1,23 @@
 # DLT Mod Manager
 
-One-file mod loading for **Drug Lord Tycoon**. Install once; after that every mod is a single `.dll` you drop in
-`Drug Lord Tycoon\Mods`. Adds a **MODS** screen to the main and pause menus for mod settings, plus in-game bug reports.
-Built on [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) v4.0.0.
+One-file mod loading for **Drug Lord Tycoon**. Install once; after that every mod is a single `.dltmod` file you drop
+in `Drug Lord Tycoon\Mods`. Adds a **MODS** screen to the main and pause menus for mod settings, in-game bug reports
+and update notices. Built on [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) v4.0.0.
 
 ## How it works
-- `dwmapi.dll` is the **DLT Loader**: UE4SS's proxy plus a step that runs before UE4SS starts. It reads every `.dll` in
-  `<game>\Mods` and unpacks what changed into `ue4ss\Mods`; mods whose DLL was deleted are removed. Folders it didn't
-  create (other UE4SS mods) are never touched.
-- A DLT mod package is a tiny resource-only DLL with the mod's files appended (`Loader/pack-dltmod.py`). The loader
-  only reads it as data, it never loads or runs it. Any other DLL is installed as a UE4SS C++ mod.
-- New loader/UE4SS versions ship inside `DLT-ModManager.dll`; the game shows "restart to finish the update".
+- `dwmapi.dll` is the **DLT Loader**: UE4SS's proxy plus a step that runs before UE4SS starts. It reads every `.dltmod`
+  in `<game>\Mods` and unpacks what changed into `ue4ss\Mods`; mods whose file was deleted are removed. Folders it
+  didn't create (other UE4SS mods) are never touched.
+- A `.dltmod` is a plain data archive of the mod's files (`Loader/pack-dltmod.py`); the loader only reads it, nothing in
+  it is run. Old 1.0.0 `.dll` packages still load and are removed once their `.dltmod` is there. Any other DLL in
+  `Mods` is installed as a UE4SS C++ mod.
+- New loader/UE4SS versions ship inside `DLT-ModManager.dltmod`; the game shows "restart to finish the update".
+- Update notices: release builds check the latest GitHub release; test builds (`x.y.z-test.N`) also check pre-releases.
 
 ## For mod makers
 Register settings from your Lua mod with `Mods/shared/DLT/settings.lua`; they show up as a tab in MODS
 (toggle, slider, dropdown, keybind, text). Package your mod with
-`python pack-dltmod.py dltmod_stub.dll YourMod.dll path\to\YourMod=YourMod`.
+`python pack-dltmod.py - YourMod.dltmod path\to\YourMod=YourMod`.
 
 ## Layout
 - `Mods/DLT_ModSettings`: the Mod Manager screen (Lua)

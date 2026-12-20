@@ -7,7 +7,7 @@ local UI = require("DLT.ui")
 local Settings = require("DLT.settings")
 local Report = require("DLT.report")
 local log = Core.logger("DLT_ModSettings")
-local MOD_VERSION = "1.0.0"
+local MOD_VERSION = "1.1.0-test.2" -- VERSION (build-release.ps1 stamps it)
 pcall(Report.setVersion, "ModManager", MOD_VERSION)
 
 local MENUS = {
@@ -309,11 +309,186 @@ local function showUpdateNotice()
     log("showed the loader update notice")
 end
 
+----------------------------------------------------------------- mod update notice
+-- Once per game launch, on the main menu: asks GitHub (through DLTHelper, which only talks to api.github.com) for
+-- the latest release of each installed DLT mod and offers the download page when a newer one is out.
+-- DLT_Data/update_skip.txt holds versions the player chose to skip; dev test pairs only check with updatecheck.txt.
+local KNOWN = {
+    Multiplayer = { name = "DLT Multiplayer", repo = "Its3rr0rsWRLD/DLT-Multiplayer", page = "https://www.nexusmods.com/druglordtycoon/mods/7" },
+    ModManager  = { name = "DLT Mod Manager", repo = "Its3rr0rsWRLD/DLT-ModManager",  page = "https://www.nexusmods.com/druglordtycoon/mods/6" },
+}
+local SKIP_FILE = Core.DATA .. "update_skip.txt"
+local updateChecked = false
+
+-- Versions: "1.1.0" (release) or "1.1.0-test.2" (test build = GitHub pre-release). A leading "v" is ignored.
+-- Order: 1.1.0-test.1 < 1.1.0-test.2 < 1.1.0 < 1.1.1-test.1 (a release beats its own test builds).
+local function parseVer(v)
+    local s = tostring(v or ""):gsub("^%s*[vV]", "")
+    local a, b, c, rest = s:match("^(%d+)%.(%d+)%.?(%d*)(.*)$")
+    if not a then return nil end
+    local pre = rest:match("^%-(.+)$")
+    local text = string.format("%s.%s.%s", a, b, c ~= "" and c or "0") .. (pre and ("-" .. pre) or "")
+    return { tonumber(a), tonumber(b), tonumber(c) or 0, pre = pre, preN = pre and tonumber(pre:match("(%d+)%s*$")) or 0, text = text }
+end
+local function verCmp(x, y)
+    for i = 1, 3 do if x[i] ~= y[i] then return x[i] < y[i] and -1 or 1 end end
+    if not x.pre and not y.pre then return 0 end
+    if not x.pre then return 1 end  -- release > test build of the same number
+    if not y.pre then return -1 end
+    if x.preN ~= y.preN then return x.preN < y.preN and -1 or 1 end
+    return 0
+end
+local function isTestBuild(v) local p = parseVer(v); return p and p.pre ~= nil end
+local Json = nil
+pcall(function() Json = require("DLT.json") end)
+
+-- Newest release in a GitHub answer. Release builds: /releases/latest (GitHub never returns pre-releases there).
+-- Test builds: /releases (pre-releases included, drafts aren't visible without a login), newest by version.
+local function newestFrom(body, testBuild)
+    if not testBuild then
+        local tag = tostring(body):match('"tag_name"%s*:%s*"([^"]+)"')
+        local p = parseVer(tag)
+        return p, nil
+    end
+    local list
+    if Json then pcall(function() list = Json.decode(body) end) end
+    local best, bestUrl
+    if type(list) == "table" then
+        for _, r in ipairs(list) do
+            if type(r) == "table" and r.draft ~= true then
+                local p = parseVer(r.tag_name)
+                if p and (not best or verCmp(p, best) > 0) then best, bestUrl = p, r.html_url end
+            end
+        end
+    else
+        for tag in tostring(body):gmatch('"tag_name"%s*:%s*"([^"]+)"') do -- (answer too big to decode: tags only)
+            local p = parseVer(tag)
+            if p and (not best or verCmp(p, best) > 0) then best = p end
+        end
+    end
+    return best, bestUrl
+end
+
+local function installedMods()
+    local out = {}
+    for line in (Core.readFile(Core.DATA .. "versions.txt") or ""):gmatch("[^\r\n]+") do
+        local key, ver = line:match("^(%S+)%s+(%S+)")
+        if key and KNOWN[key] then out[#out + 1] = { key = key, ver = ver } end
+    end
+    return out
+end
+
+local function showModUpdates(list)
+    local root = UI.createRoot()
+    if not root then return end
+    local tree = root.tree
+    UI.theme()
+    local restore = UI.hideGameMenus()
+    UI.blurBackdrop(root.root, tree, 6, 0.45)
+    local v = UI.new(UI.C.VBox, tree)
+    UI.place(root.root, sizeBox(tree, v, 860, nil), 0.5, 0.5, 0, 0, nil, nil, 0.5, 0.5)
+    local function line(text, size, color)
+        local t = UI.text(tree, text, size, color)
+        pcall(function() t:SetJustification(1); t:SetAutoWrapText(true) end)
+        return UI.add(v, t)
+    end
+    line(#list == 1 and "Update available" or "Updates available", 52, COL.white)
+    UI.pad(line("", 10, COL.dim), 0, 4, 0, 4)
+    for _, u in ipairs(list) do
+        local tb = isTestBuild(u.latest) and " test build" or ""
+        UI.pad(line(string.format("%s %s%s is out (you have %s)", u.info.name, u.latest, tb, u.ver), 28, COL.white), 0, 4, 0, 4)
+    end
+    UI.pad(line("Download it from the mod's page, then swap the file in your game's Mods folder.", 24, COL.dim), 0, 14, 0, 26)
+    local row = UI.new(UI.C.HBox, tree)
+    local rs = UI.add(v, row)
+    pcall(function() rs:SetHorizontalAlignment(2) end)
+    local get = UI.gameButton(tree, "Open download page", "primary", 30, 24, 6)
+    local later = UI.gameButton(tree, "Later", "normal", 30, 24, 6)
+    local skip = UI.gameButton(tree, "Skip this version", "normal", 30, 24, 6)
+    for _, b in ipairs({ get, later, skip }) do UI.pad(UI.add(row, b), 8, 0, 8, 0) end
+    local p = UI.poller()
+    local function close()
+        p:clear()
+        pcall(function() root.widget:RemoveFromParent() end)
+        if restore then restore() end
+    end
+    p:onClick(get, function()
+        for _, u in ipairs(list) do pcall(function() Core.ksl():LaunchURL(u.page or u.info.page) end) end
+        log("opened the download page for %d update(s)", #list)
+        close()
+    end)
+    p:onClick(later, close)
+    p:onClick(skip, function()
+        local lines = {}
+        for l in (Core.readFile(SKIP_FILE) or ""):gmatch("[^\r\n]+") do lines[#lines + 1] = l end
+        for _, u in ipairs(list) do lines[#lines + 1] = u.key .. " " .. u.latest end
+        Core.writeFile(SKIP_FILE, table.concat(lines, "\n"))
+        close()
+    end)
+    root.widget:AddToViewport(205)
+    p:start()
+    log("showed the mod update notice (%d update(s))", #list)
+end
+
+local function checkModUpdates()
+    if updateChecked then return end
+    updateChecked = true
+    if type(DLTH_Fetch) ~= "function" then log("update check: DLTHelper too old, skipped"); return end
+    if Core.readFile(Core.DATA .. "netdir.txt") and not Core.readFile(Core.DATA .. "updatecheck.txt") then
+        log("update check: dev test copy, skipped"); return
+    end
+    local skipped = Core.readFile(SKIP_FILE) or ""
+    local pending, found = {}, {}
+    for _, m in ipairs(installedMods()) do
+        local test = isTestBuild(m.ver)
+        local path = "/repos/" .. KNOWN[m.key].repo .. (test and "/releases?per_page=15" or "/releases/latest")
+        local slot = DLTH_Fetch(path)
+        if slot then pending[#pending + 1] = { slot = slot, key = m.key, ver = m.ver, info = KNOWN[m.key], test = test } end
+    end
+    if #pending == 0 then return end
+    local started = os.clock()
+    poll(500, function()
+        for i = #pending, 1, -1 do
+            local q = pending[i]
+            local code, body = DLTH_FetchResult(q.slot)
+            if code then
+                table.remove(pending, i)
+                local best, url
+                if code == 200 then best, url = newestFrom(body, q.test) end
+                local mine = parseVer(q.ver)
+                log("update check: %s mine %s latest %s%s (http %s)", q.key, tostring(q.ver),
+                    best and best.text or "nil", q.test and " (test build: pre-releases included)" or "", tostring(code))
+                local isSkipped = false
+                for l in (skipped .. "\n"):gmatch("([^\r\n]*)\r?\n") do
+                    if l == q.key .. " " .. (best and best.text or "") then isSkipped = true end
+                end
+                if best and mine and verCmp(best, mine) > 0 and not isSkipped then
+                    q.latest = best.text
+                    -- a test build's update lives on GitHub (pre-releases aren't on Nexus)
+                    q.page = (q.test and url and url:match("^https://github%.com/")) and url or q.info.page
+                    found[#found + 1] = q
+                end
+            end
+        end
+        if #pending > 0 and os.clock() - started < 30 then return false end
+        if #found > 0 then
+            table.sort(found, function(a, b) return a.info.name < b.info.name end)
+            -- only over the main menu, and not on top of the loader restart notice
+            if FindFirstOf("UI_MainMenu_C") and not noticeShown then pcall(showModUpdates, found)
+            else updateChecked = false end
+        end
+        return true
+    end)
+end
+
 -- inject as the menu is constructed, so the button is there on the first frame
 for _, m in ipairs(MENUS) do
     UI.onMenuReady(m.class, m.anchor, function(menu)
         injectInto(menu, m.anchor)
-        if m.anchor == "Button_Settings" then ExecuteInGameThread(function() pcall(showUpdateNotice) end) end
+        if m.anchor == "Button_Settings" then
+            ExecuteInGameThread(function() pcall(showUpdateNotice) end)
+            ExecuteWithDelay(3000, function() ExecuteInGameThread(function() pcall(checkModUpdates) end) end)
+        end
     end)
 end
 
@@ -339,3 +514,6 @@ RegisterConsoleCommandGlobalHandler("dlt_mods", function() ExecuteInGameThread(o
 RegisterConsoleCommandGlobalHandler("dlt_mods_close", function() ExecuteInGameThread(closeWindow); return true end)
 
 log("loaded")
+
+-- last line: nothing of this mod runs on the game thread before main.lua is done (see Core.start in DLT/core.lua)
+Core.start()
