@@ -114,7 +114,10 @@ local function showMod(schema)
         values[opt.key] = nv
         Settings.save(schema.id, values)
         Core.notify("settings", schema.id)
-        if opt.restart then window.restartNote:SetVisibility(4) end
+        if opt.restart then
+            window.restartNote:SetVisibility(4)
+            if window.restartBtn then pcall(function() window.restartBtn:SetVisibility(0) end) end
+        end
         log("%s.%s = %s", schema.id, opt.key, tostring(nv))
     end
 
@@ -217,9 +220,17 @@ local function openWindow()
     pcall(function() window.restartNote:SetJustification(1) end)
     UI.add(bottom, window.restartNote)
     window.restartNote:SetVisibility(1)
-    local done = UI.gameButton(tree, "Done", "primary", 36, 24, 6)
-    local ds = UI.pad(UI.add(bottom, done), 0, 10, 0, 0)
+    local brow = UI.new(UI.C.HBox, tree)
+    local ds = UI.pad(UI.add(bottom, brow), 0, 10, 0, 0)
     pcall(function() ds:SetHorizontalAlignment(2) end)
+    -- shown with the "Restart the game to apply some changes." note (same visibility switch)
+    if UI.canRestart() then
+        window.restartBtn = UI.restartButton(tree, window.poller, 30)
+        UI.pad(UI.add(brow, window.restartBtn), 0, 0, 12, 0)
+        window.restartBtn:SetVisibility(1)
+    end
+    local done = UI.gameButton(tree, "Done", "primary", 36, 24, 6)
+    UI.add(brow, done)
     UI.place(root.root, bottom, 0.5, 1, 0, -24, nil, nil, 0.5, 1)
     window.poller:onClick(done, closeWindow)
 
@@ -295,10 +306,13 @@ local function showUpdateNotice()
     end
     line("Mod loader updated", 52, COL.white)
     UI.pad(line("The DLT mod loader was updated. Restart the game to finish the update.", 26, COL.white), 0, 14, 0, 28)
-    local ok = UI.gameButton(tree, "OK", "primary", 34, 26, 6)
-    local s = UI.add(v, ok)
-    pcall(function() s:SetHorizontalAlignment(2) end)
     local p = UI.poller()
+    local row = UI.new(UI.C.HBox, tree)
+    local s = UI.add(v, row)
+    pcall(function() s:SetHorizontalAlignment(2) end)
+    if UI.canRestart() then UI.pad(UI.add(row, UI.restartButton(tree, p, 34)), 8, 0, 8, 0) end
+    local ok = UI.gameButton(tree, UI.canRestart() and "Later" or "OK", UI.canRestart() and "normal" or "primary", 34, 26, 6)
+    UI.pad(UI.add(row, ok), 8, 0, 8, 0)
     p:onClick(ok, function()
         p:clear()
         pcall(function() root.widget:RemoveFromParent() end)
@@ -427,7 +441,7 @@ local function showModUpdates(list)
     local skip = UI.gameButton(tree, "Skip this version", "normal", 30, 24, 6)
     for _, b in ipairs({ get, later, skip }) do UI.pad(UI.add(row, b), 8, 0, 8, 0) end
     local p = UI.poller()
-    local busy = false
+    local busy, restartOnly = false, false
     local function close()
         if busy then return end
         p:clear()
@@ -485,8 +499,12 @@ local function showModUpdates(list)
                 else
                     busy = false
                     log("update: installed, restart failed: %s", tostring(why))
-                    say("Updated. Close the game and start it again to finish.")
+                    say("Updated. Restart the game to finish.")
                     pcall(function() later:SetIsEnabled(true) end)
+                    -- the main button becomes Restart now (tries again; if that fails too it says to restart by hand)
+                    pcall(function() get:GetChildAt(0):SetText(FText("Restart now")); get:SetIsEnabled(true) end)
+                    canInstall, busy = false, false
+                    restartOnly = true
                 end
             end) end)
             return true
@@ -494,6 +512,11 @@ local function showModUpdates(list)
     end
     p:onClick(get, function()
         if busy then return end
+        if restartOnly then
+            local ok = UI.restartGame()
+            if not ok then say("Couldn't restart it from here. Close the game and start it again to finish.") end
+            return
+        end
         if canInstall then install() else openPages(); close() end
     end)
     p:onClick(later, close)

@@ -644,6 +644,30 @@ local function roundBrush(border, radius)
     end)
 end
 UI.roundBrush = roundBrush
+
+-- Restart the game (DLTHelper v5): starts it again with the same command line, then quits this one. Every
+-- "restart the game" message gets a Restart now button that calls this. Returns false, why if it can't.
+function UI.canRestart() return type(DLTH_Restart) == "function" end
+function UI.restartGame()
+    if type(DLTH_Restart) ~= "function" then return false, "needs a newer DLT Mod Manager" end
+    local ok, why = DLTH_Restart()
+    if not ok then return false, why end
+    log("restarting the game (Restart now)")
+    pcall(function() local pc = Core.playerController(); Core.ksl():QuitGame(pc, pc, 0, false) end)
+    return true
+end
+-- a "Restart now" game button: pressed -> UI.restartGame(); onFail(why) if it couldn't (the button then says why)
+function UI.restartButton(tree, poller, size, onFail)
+    local b = UI.gameButton(tree, "Restart now", "primary", size or 30, 24, 6)
+    poller:onClick(b, function()
+        local ok, why = UI.restartGame()
+        if not ok then
+            pcall(function() b:GetChildAt(0):SetText(FText("Close and start the game again")) end)
+            if onFail then pcall(onFail, why) end
+        end
+    end)
+    return b
+end
 function UI.toast(icon, text, seconds)
     local root = UI.createRoot()
     if not root then return nil end
