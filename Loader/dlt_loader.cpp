@@ -14,6 +14,7 @@
 // First run: creates the Mods folder and puts the bundled DLT-ModManager.dll in it.
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -252,8 +253,30 @@ extern "C" void dlt_sync_mods(const wchar_t* win64Path)
         const fs::path game = win64.parent_path().parent_path().parent_path(); // ...\Drug Lord Tycoon
         const fs::path mods = game / "Mods";
         std::error_code ec;
+        // In-game update restart (DLTHelper DLTH_Restart): the old game process is still closing and holds its mod
+        // files; wait for it (at most 30 s) before installing anything. The variable is cleared for our children.
+        wchar_t waitPid[32]{};
+        const bool restarted = GetEnvironmentVariableW(L"DLT_WAIT_PID", waitPid, 32) > 0;
+        DWORD waited = 0;
+        if (restarted)
+        {
+            SetEnvironmentVariableW(L"DLT_WAIT_PID", nullptr);
+            const DWORD pid = static_cast<DWORD>(_wtoi(waitPid));
+            if (pid && pid != GetCurrentProcessId())
+            {
+                if (HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid))
+                {
+                    const DWORD t0 = GetTickCount();
+                    WaitForSingleObject(h, 30000);
+                    waited = GetTickCount() - t0;
+                    CloseHandle(h);
+                }
+                Sleep(500); // its file handles close a moment after the process ends
+            }
+        }
         g_log.open(ue / "DLTLoader.log", std::ios::trunc);
-        logf("DLT Loader 1.1: mods folder %s", u8(mods).c_str());
+        logf("DLT Loader 1.2: mods folder %s", u8(mods).c_str());
+        if (restarted) logf("  restarted by an in-game update: waited %u ms for the old game to close", static_cast<unsigned>(waited));
 
         fs::create_directories(mods, ec); // ships in the zip; made again if someone deleted it
         fs::remove(win64 / "dwmapi.dll.old", ec); // left by a loader update on the previous start

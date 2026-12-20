@@ -314,8 +314,8 @@ end
 -- the latest release of each installed DLT mod and offers the download page when a newer one is out.
 -- DLT_Data/update_skip.txt holds versions the player chose to skip; dev test pairs only check with updatecheck.txt.
 local KNOWN = {
-    Multiplayer = { name = "DLT Multiplayer", repo = "Its3rr0rsWRLD/DLT-Multiplayer", page = "https://www.nexusmods.com/druglordtycoon/mods/7" },
-    ModManager  = { name = "DLT Mod Manager", repo = "Its3rr0rsWRLD/DLT-ModManager",  page = "https://www.nexusmods.com/druglordtycoon/mods/6" },
+    Multiplayer = { name = "DLT Multiplayer", repo = "Its3rr0rsWRLD/DLT-Multiplayer", page = "https://www.nexusmods.com/druglordtycoon/mods/7", file = "DLT-Multiplayer.dltmod" },
+    ModManager  = { name = "DLT Mod Manager", repo = "Its3rr0rsWRLD/DLT-ModManager",  page = "https://www.nexusmods.com/druglordtycoon/mods/6", file = "DLT-ModManager.dltmod" },
 }
 local SKIP_FILE = Core.DATA .. "update_skip.txt"
 local updateChecked = false
@@ -344,22 +344,35 @@ pcall(function() Json = require("DLT.json") end)
 
 -- Newest release in a GitHub answer. Release builds: /releases/latest (GitHub never returns pre-releases there).
 -- Test builds: /releases (pre-releases included, drafts aren't visible without a login), newest by version.
-local function newestFrom(body, testBuild)
-    if not testBuild then
-        local tag = tostring(body):match('"tag_name"%s*:%s*"([^"]+)"')
-        local p = parseVer(tag)
-        return p, nil
+-- returns version, release page url, assets ({ [name] = { id, size } }) of the newest release
+local function assetsOf(r)
+    local out = {}
+    if type(r) == "table" and type(r.assets) == "table" then
+        for _, a in ipairs(r.assets) do
+            if type(a) == "table" and type(a.name) == "string" and math.tointeger(a.id) then
+                out[a.name] = { id = math.tointeger(a.id), size = math.tointeger(a.size) or 0 }
+            end
+        end
     end
+    return out
+end
+local function newestFrom(body, testBuild)
     local list
     if Json then pcall(function() list = Json.decode(body) end) end
-    local best, bestUrl
+    if not testBuild then
+        if type(list) == "table" and list.tag_name then return parseVer(list.tag_name), list.html_url, assetsOf(list) end
+        local tag = tostring(body):match('"tag_name"%s*:%s*"([^"]+)"')
+        return parseVer(tag), nil, {}
+    end
+    local best, bestUrl, bestAssets
     if type(list) == "table" then
         for _, r in ipairs(list) do
             if type(r) == "table" and r.draft ~= true then
                 local p = parseVer(r.tag_name)
-                if p and (not best or verCmp(p, best) > 0) then best, bestUrl = p, r.html_url end
+                if p and (not best or verCmp(p, best) > 0) then best, bestUrl, bestAssets = p, r.html_url, assetsOf(r) end
             end
         end
+        return best, bestUrl, bestAssets or {}
     else
         for tag in tostring(body):gmatch('"tag_name"%s*:%s*"([^"]+)"') do -- (answer too big to decode: tags only)
             local p = parseVer(tag)
@@ -398,24 +411,90 @@ local function showModUpdates(list)
         local tb = isTestBuild(u.latest) and " test build" or ""
         UI.pad(line(string.format("%s %s%s is out (you have %s)", u.info.name, u.latest, tb, u.ver), 28, COL.white), 0, 4, 0, 4)
     end
-    UI.pad(line("Download it from the mod's page, then swap the file in your game's Mods folder.", 24, COL.dim), 0, 14, 0, 26)
+    -- in-game install: every update has its .dltmod attached to the release and DLTHelper can download (v5)
+    local canInstall = type(DLTH_Download) == "function" and type(DLTH_Restart) == "function"
+    for _, u in ipairs(list) do if not (u.asset and u.asset.id) then canInstall = false end end
+    local info = UI.text(tree, canInstall and "Update now downloads it and restarts the game. Your saves aren't touched."
+        or "Download it from the mod's page, then swap the file in your game's Mods folder.", 24, COL.dim)
+    pcall(function() info:SetJustification(1); info:SetAutoWrapText(true) end)
+    UI.pad(UI.add(v, info), 0, 14, 0, 26)
+    local function say(text) pcall(function() info:SetText(FText(text)) end) end
     local row = UI.new(UI.C.HBox, tree)
     local rs = UI.add(v, row)
     pcall(function() rs:SetHorizontalAlignment(2) end)
-    local get = UI.gameButton(tree, "Open download page", "primary", 30, 24, 6)
+    local get = UI.gameButton(tree, canInstall and "Update now" or "Open download page", "primary", 30, 24, 6)
     local later = UI.gameButton(tree, "Later", "normal", 30, 24, 6)
     local skip = UI.gameButton(tree, "Skip this version", "normal", 30, 24, 6)
     for _, b in ipairs({ get, later, skip }) do UI.pad(UI.add(row, b), 8, 0, 8, 0) end
     local p = UI.poller()
+    local busy = false
     local function close()
+        if busy then return end
         p:clear()
         pcall(function() root.widget:RemoveFromParent() end)
         if restore then restore() end
     end
-    p:onClick(get, function()
+    local function openPages()
         for _, u in ipairs(list) do pcall(function() Core.ksl():LaunchURL(u.page or u.info.page) end) end
         log("opened the download page for %d update(s)", #list)
-        close()
+    end
+    local function install()
+        busy = true
+        pcall(function() get:SetIsEnabled(false); later:SetIsEnabled(false); skip:SetIsEnabled(false) end)
+        local jobs = {}
+        for _, u in ipairs(list) do
+            local slot, why = DLTH_Download(u.info.repo, u.asset.id, u.info.file, u.asset.size or 0)
+            if not slot then
+                busy = false
+                say("Couldn't start the download (" .. tostring(why) .. "). Use the download page instead.")
+                log("update: %s download not started: %s", u.key, tostring(why))
+                pcall(function() get:SetIsEnabled(true); later:SetIsEnabled(true); skip:SetIsEnabled(true) end)
+                canInstall = false
+                pcall(function() get:GetChildAt(0):SetText(FText("Open download page")) end)
+                return
+            end
+            jobs[#jobs + 1] = { slot = slot, u = u }
+        end
+        say(string.format("Downloading %d file(s)...", #jobs))
+        local t0, failed = os.clock(), nil
+        poll(250, function()
+            for i = #jobs, 1, -1 do
+                local ok, msg = DLTH_DownloadResult(jobs[i].slot)
+                if ok ~= nil then
+                    log("update: %s %s: %s", jobs[i].u.key, jobs[i].u.latest, tostring(msg))
+                    if not ok then failed = failed or (jobs[i].u.info.name .. ": " .. tostring(msg)) end
+                    table.remove(jobs, i)
+                end
+            end
+            if #jobs > 0 and os.clock() - t0 < 180 then return false end
+            if #jobs > 0 then failed = failed or "the download timed out" end
+            if failed then
+                busy = false
+                say("Update failed (" .. failed .. "). Nothing was changed for the failed mod. Try again later or use the download page.")
+                pcall(function() get:SetIsEnabled(true); later:SetIsEnabled(true); skip:SetIsEnabled(true) end)
+                canInstall = false
+                pcall(function() get:GetChildAt(0):SetText(FText("Open download page")) end)
+                return true
+            end
+            say("Updated. Restarting the game...")
+            ExecuteWithDelay(1200, function() ExecuteInGameThread(function()
+                local ok, why = DLTH_Restart()
+                if ok then
+                    log("update: installed, restarting the game")
+                    pcall(function() Core.ksl():QuitGame(Core.playerController(), Core.playerController(), 0, false) end)
+                else
+                    busy = false
+                    log("update: installed, restart failed: %s", tostring(why))
+                    say("Updated. Close the game and start it again to finish.")
+                    pcall(function() later:SetIsEnabled(true) end)
+                end
+            end) end)
+            return true
+        end)
+    end
+    p:onClick(get, function()
+        if busy then return end
+        if canInstall then install() else openPages(); close() end
     end)
     p:onClick(later, close)
     p:onClick(skip, function()
@@ -427,7 +506,9 @@ local function showModUpdates(list)
     end)
     root.widget:AddToViewport(205)
     p:start()
-    log("showed the mod update notice (%d update(s))", #list)
+    log("showed the mod update notice (%d update(s)%s)", #list, canInstall and ", in-game install" or "")
+    -- dev test copies: DLT_Data/autoupdate.txt presses Update now by itself (the updater test, no input needed)
+    if canInstall and Core.readFile(Core.DATA .. "autoupdate.txt") then log("update: autoupdate.txt -> Update now"); install() end
 end
 
 local function checkModUpdates()
@@ -453,8 +534,8 @@ local function checkModUpdates()
             local code, body = DLTH_FetchResult(q.slot)
             if code then
                 table.remove(pending, i)
-                local best, url
-                if code == 200 then best, url = newestFrom(body, q.test) end
+                local best, url, assets
+                if code == 200 then best, url, assets = newestFrom(body, q.test) end
                 local mine = parseVer(q.ver)
                 log("update check: %s mine %s latest %s%s (http %s)", q.key, tostring(q.ver),
                     best and best.text or "nil", q.test and " (test build: pre-releases included)" or "", tostring(code))
@@ -466,6 +547,8 @@ local function checkModUpdates()
                     q.latest = best.text
                     -- a test build's update lives on GitHub (pre-releases aren't on Nexus)
                     q.page = (q.test and url and url:match("^https://github%.com/")) and url or q.info.page
+                    -- the mod's own .dltmod attached to the release: the Update button installs it in the game
+                    q.asset = assets and assets[q.info.file] or nil
                     found[#found + 1] = q
                 end
             end
