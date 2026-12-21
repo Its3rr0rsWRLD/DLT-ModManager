@@ -328,8 +328,8 @@ end
 -- the latest release of each installed DLT mod and offers the download page when a newer one is out.
 -- DLT_Data/update_skip.txt holds versions the player chose to skip; dev test pairs only check with updatecheck.txt.
 local KNOWN = {
-    Multiplayer = { name = "DLT Multiplayer", repo = "Its3rr0rsWRLD/DLT-Multiplayer", page = "https://www.nexusmods.com/druglordtycoon/mods/7", file = "DLT-Multiplayer.dltmod" },
-    ModManager  = { name = "DLT Mod Manager", repo = "Its3rr0rsWRLD/DLT-ModManager",  page = "https://www.nexusmods.com/druglordtycoon/mods/6", file = "DLT-ModManager.dltmod" },
+    Multiplayer = { name = "DLT Multiplayer", repo = "Its3rr0rsWRLD/DLT-Multiplayer", page = "https://www.nexusmods.com/druglordtycoon/mods/6", file = "DLT-Multiplayer.dltmod" },
+    ModManager  = { name = "DLT Mod Manager", repo = "Its3rr0rsWRLD/DLT-ModManager",  page = "https://www.nexusmods.com/druglordtycoon/mods/7", file = "DLT-ModManager.dltmod" },
 }
 local SKIP_FILE = Core.DATA .. "update_skip.txt"
 local updateChecked = false
