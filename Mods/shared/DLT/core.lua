@@ -290,6 +290,18 @@ function Core.pollNew(classPath)
     end
     for _, w in ipairs(watchOrder) do if #w.fns > 0 then pcall(scanWatch, w, true) end end
 end
+-- The poll loop's own pass: a third of the watched classes per tick, in turn, so each class is listed every
+-- 3 x POLL_MS (750 ms). Every FindAllOf walks every object in the game; with ~12 watched classes the old
+-- every-class-every-250-ms pass was ~48 such walks a second on both machines (profiler, 2026-12-20). Callers that
+-- need a class at once still call Core.pollNew(classPath).
+local POLL_GROUPS = 3
+local pollTurn = 0
+function Core.pollSome()
+    pollTurn = pollTurn % POLL_GROUPS + 1
+    for i, w in ipairs(watchOrder) do
+        if (i - 1) % POLL_GROUPS == pollTurn - 1 and #w.fns > 0 then pcall(scanWatch, w, true) end
+    end
+end
 -- A world change (UI.worldChanging, right before LoadMap): everything in the next world is new, as it was for
 -- NotifyOnNewObject (which fired for every object the load constructed). Also covers a new object that reuses a
 -- freed one's address across the load (the next GameManager_C, typically).
@@ -307,7 +319,7 @@ function Core.onNew(classPath, fn)
     w.fns[#w.fns + 1] = fn
     if not pollLoop then
         pollLoop = true
-        LoopInGameThreadWithDelay(POLL_MS, function() Core.pollNew() end)
+        LoopInGameThreadWithDelay(POLL_MS, function() Core.pollSome() end)
     end
     return true
 end
